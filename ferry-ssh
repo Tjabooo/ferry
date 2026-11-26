@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# ferry-ssh: run ferry on a remote server over SSH. Set FERRY_SSH (ssh alias), FERRY_REMOTE_DIR (server folder) and FERRY_DROP (upload folder).
+set -euo pipefail
+host=${FERRY_SSH:?set FERRY_SSH to the server ssh alias}
+remote=${FERRY_REMOTE_DIR:-C:\\ferry}
+drop=${FERRY_DROP:?set FERRY_DROP to the upload folder, e.g. E:/Drop}
+run() { ssh -o BatchMode=yes "$host" "cd /d $remote && node server.js $*" 2>/dev/null; }
+case "${1:-}" in
+  put)  shift; for f in "$@"; do scp "$f" "$host:$drop/" && run link "\"$(basename "$f")\""; done ;;
+  link) shift; run link "\"$*\"" ;;
+  ls|list|"") run list ;;
+  rm)   shift; ssh -o BatchMode=yes "$host" "del \"${drop//\//\\}\\$*\"" 2>/dev/null && echo "deleted $*" ;;
+  *)    echo "usage: ferry [ls | put FILE... | link NAME | rm NAME]"; exit 2 ;;
+esac
