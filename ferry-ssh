@@ -6,9 +6,9 @@ remote=${FERRY_REMOTE_DIR:-C:\\ferry}
 drop=${FERRY_DROP:?set FERRY_DROP to the upload folder, e.g. E:/Drop}
 run() { ssh -o BatchMode=yes "$host" "cd /d $remote && node server.js $*" 2>/dev/null; }
 case "${1:-}" in
-  put)  shift; for f in "$@"; do scp "$f" "$host:$drop/" && run link "\"$(basename "$f")\""; done ;;
+  put)  shift; for f in "$@"; do f=${f%/}; scp -r "$f" "$host:$drop/" && run link "\"$(basename "$f")\""; done ;;
   link) shift; run link "\"$*\"" ;;
   ls|list|"") run list ;;
-  rm)   shift; ssh -o BatchMode=yes "$host" "del \"${drop//\//\\}\\$*\"" 2>/dev/null && echo "deleted $*" ;;
-  *)    echo "usage: ferry [ls | put FILE... | link NAME | rm NAME]"; exit 2 ;;
+  rm)   shift; case "$*" in ""|*..*) echo "usage: ferry rm NAME"; exit 2 ;; esac; t="${drop//\//\\}\\${*//\//\\}"; ssh -o BatchMode=yes "$host" "if exist \"$t\\\" (rmdir /s /q \"$t\") else (del \"$t\")" 2>/dev/null && echo "deleted $*" ;;
+  *)    echo "usage: ferry [ls | put FILE_OR_FOLDER... | link NAME | rm NAME]"; exit 2 ;;
 esac

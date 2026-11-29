@@ -12,7 +12,9 @@ They download it with a browser, `curl -C -`, `wget -c`, aria2 or any download m
 - Unguessable links: each link carries an HMAC of the file path, so there is no listing and no database
 - HTTP range requests: resume, parallel segmented downloads, `HEAD`
 - No size limit, no request timeout, streams from disk
-- Subfolders work; revoke a link by deleting the file, or every link at once by rotating the secret
+- Folder links: one link opens a page listing every file below it, each with its own resumable link, plus a
+  `?list` URL with all links as plain text for `wget -i` or a download manager
+- Revoke a link by deleting the file, or every link at once by rotating the secret
 
 ## Install
 ```sh
@@ -25,15 +27,16 @@ Keep it running with systemd, a Windows scheduled task (`start.cmd` logs to `log
 
 ## Usage
 ```sh
-node server.js list            # every file with its link
+node server.js list            # every file and top-level folder with its link
 node server.js link "big.iso"  # link for FERRY_DIR/big.iso (subfolder: "dir/big.iso")
+node server.js link "Photos"   # folder link: a download page for everything in FERRY_DIR/Photos
 ```
 Copy files into `FERRY_DIR` however you like (SCP, SMB, rsync).
 
 `ferry-ssh` wraps it for a remote server:
 ```sh
 export FERRY_SSH=myserver FERRY_DROP=E:/Drop
-ferry-ssh put ./big.iso   # upload + print the link
+ferry-ssh put ./big.iso   # upload + print the link (folders work too)
 ferry-ssh ls | link NAME | rm NAME
 ```
 (`ferry-ssh` currently assumes a Windows server with OpenSSH; on Linux just run `server.js` over ssh.)
@@ -53,6 +56,10 @@ Variables can live in `.env` next to `server.js`.
 A link is `BASE/<token>/<path>` where `token` is the first 22 characters of base64url HMAC-SHA256(secret, path).
 The server recomputes the token, compares in constant time, keeps the path inside `FERRY_DIR` and streams the file
 with `Content-Disposition: attachment`. Anything else is a 404.
+
+A folder link signs the folder's path the same way. Its page lists every file below it (hidden dot-files skipped),
+and each file gets its own signed link, so downloads resume per file. A folder link exposes only that folder's
+contents, never its parent. Grab everything with `wget -c -x -nH --cut-dirs=1 -i "FOLDER_LINK?list"`.
 
 ## License
 MIT

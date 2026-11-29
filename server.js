@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // ferry: serve big files from one folder over plain HTTP with unguessable, resumable direct links.
 //   node server.js              start the server
-//   node server.js link NAME    print the share URL for DIR/NAME
-//   node server.js list         print every file with its URL
+//   node server.js link NAME    print the share URL for DIR/NAME (a file or a folder)
+//   node server.js list         print every file and top-level folder with its URL
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -53,6 +53,64 @@ function human(n) {
   return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
 }
 
+const esc = (t) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// A folder link opens a page listing every file below it, each with its own signed, resumable link.
+// FOLDER_LINK?list returns those links as plain text (for wget -i or a download manager).
+function folder(req, res, rel, dir) {
+  const files = walk(dir, rel).map((r) => ({ rel: r, sub: r.slice(rel.length + 1), size: fs.statSync(path.join(DIR, r)).size }));
+  const name = path.basename(dir);
+  const base = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' };
+  if (/[?&]list\b/.test(req.url)) {
+    res.writeHead(200, { ...base, 'content-type': 'text/plain; charset=utf-8' });
+    return res.end(files.map((f) => url(f.rel)).join('\n') + (files.length ? '\n' : ''));
+  }
+  const total = files.reduce((n, f) => n + f.size, 0);
+  const listUrl = `${url(rel)}?list`;
+  const rows = files.map((f) => {
+    const i = f.sub.lastIndexOf('/');
+    const where = i < 0 ? '' : `<span class="dir">${esc(f.sub.slice(0, i + 1))}</span>`;
+    return `<li><a href="${esc(url(f.rel))}" download>${where}${esc(f.sub.slice(i + 1))}</a><span class="size">${human(f.size)}</span></li>`;
+  }).join('\n');
+  res.writeHead(200, { ...base, 'content-type': 'text/html; charset=utf-8', 'referrer-policy': 'no-referrer' });
+  if (req.method === 'HEAD') return res.end();
+  res.end(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>${esc(name)}</title>
+<style>
+:root{color-scheme:dark;--bg:#111214;--panel:#191a1d;--line:#2a2c30;--fg:#e6e6e6;--dim:#8b8f96;--accent:#7cc4ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:40px 20px 60px}
+h1{font-size:22px;margin:0 0 4px;word-break:break-word}.meta{color:var(--dim);margin:0 0 28px}
+.all{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:28px}
+.all h2{font-size:14px;margin:0 0 8px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}
+.all p{margin:6px 0}code{display:block;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;
+font:13px/1.4 ui-monospace,monospace;overflow-x:auto;white-space:pre;margin:6px 0 10px}
+button{font:inherit;color:var(--bg);background:var(--accent);border:0;border-radius:6px;padding:6px 12px;cursor:pointer}
+a{color:var(--accent)}ul{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+li{display:flex;gap:16px;justify-content:space-between;padding:10px 2px;border-bottom:1px solid var(--line)}
+li a{text-decoration:none;word-break:break-all}li a:hover{text-decoration:underline}
+.dir{color:var(--dim)}.size{color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+</style></head><body><main>
+<h1>${esc(name)}</h1>
+<p class="meta">${files.length} file${files.length === 1 ? '' : 's'} · ${human(total)}</p>
+${files.length > 1 ? `<section class="all"><h2>Download everything</h2>
+<p>Every file resumes if the download breaks. In a terminal (keeps the folder structure, rerun to resume):</p>
+<code>wget -c -x -nH --cut-dirs=1 -i "${esc(listUrl)}"</code>
+<p>Or paste all links into a download manager (JDownloader, Free Download Manager):
+<button type="button" id="copy">Copy all links</button> <a href="${esc(listUrl)}">links.txt</a></p>
+</section>` : ''}
+<ul>
+${rows || '<li><span class="dir">This folder is empty.</span></li>'}
+</ul>
+</main>
+<script>
+var b=document.getElementById('copy');if(b)b.onclick=function(){fetch(${JSON.stringify(listUrl)}).then(function(r){return r.text()})
+.then(function(t){return navigator.clipboard.writeText(t)}).then(function(){b.textContent='Copied'},function(){location.href=${JSON.stringify(listUrl)}})};
+</script></body></html>
+`);
+}
+
 function fail(res, code, msg) {
   res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
   res.end(msg + '\n');
@@ -70,6 +128,7 @@ function handle(req, res) {
   if (!file.startsWith(DIR + path.sep)) return fail(res, 404, 'not found');
   let st;
   try { st = fs.statSync(file); } catch { return fail(res, 404, 'not found'); }
+  if (st.isDirectory()) return folder(req, res, rel, file);
   if (!st.isFile()) return fail(res, 404, 'not found');
 
   const name = path.basename(file);
@@ -110,11 +169,14 @@ function handle(req, res) {
 const [cmd, ...args] = process.argv.slice(2);
 if (cmd === 'link') {
   if (!args.length) { console.error('usage: server.js link NAME'); process.exit(2); }
-  const rel = args.join(' ').replace(/\\/g, '/').replace(/^\/+/, '');
+  const rel = args.join(' ').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   if (!fs.existsSync(path.join(DIR, rel))) console.error(`warning: ${rel} is not in ${DIR} (yet)`);
   console.log(url(rel));
 } else if (cmd === 'list') {
   fs.mkdirSync(DIR, { recursive: true });
+  for (const e of fs.readdirSync(DIR, { withFileTypes: true })) {
+    if (e.isDirectory() && !e.name.startsWith('.')) console.log(`   folder  ${url(e.name)}`);
+  }
   for (const rel of walk(DIR)) console.log(`${human(fs.statSync(path.join(DIR, rel)).size).padStart(9)}  ${url(rel)}`);
 } else if (!cmd) {
   fs.mkdirSync(DIR, { recursive: true });
