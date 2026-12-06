@@ -55,6 +55,30 @@ function human(n) {
 
 const esc = (t) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+// FOLDER_LINK?ps1: a PowerShell script that downloads the folder with Windows' own curl.exe into .\NAME,
+// keeping subfolders; files already complete are skipped and partial ones resume, so rerunning it resumes.
+function windowsScript(name, files, total) {
+  const q = (t) => `'${t.replace(/'/g, "''")}'`;
+  const rows = files.map((f) => `$files += ,@(${q(f.sub)}, ${f.size}, ${q(url(f.rel))})`).join('\n');
+  return `$ErrorActionPreference = 'Stop'
+$root = Join-Path (Get-Location) ${q(name)}
+$files = @()
+${rows}
+Write-Host "Downloading ${files.length} files (${human(total)}) into $root"
+$i = 0
+foreach ($f in $files) {
+  $i++
+  $out = Join-Path $root ($f[0] -replace '/', '\\')
+  New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+  if ((Test-Path -LiteralPath $out) -and (Get-Item -LiteralPath $out).Length -eq $f[1]) { continue }
+  Write-Host "[$i/$($files.Count)] $($f[0]) ($([math]::Round($f[1] / 1MB)) MB)"
+  curl.exe -fL -C - --retry 5 -o $out $f[2]
+  if ($LASTEXITCODE) { throw "download failed: $($f[0]) (run the same line again to resume)" }
+}
+Write-Host "Done: $root"
+`;
+}
+
 // A folder link opens a page listing every file below it, each with its own signed, resumable link.
 // FOLDER_LINK?list returns those links as plain text (for wget -i or a download manager).
 function folder(req, res, rel, dir) {
@@ -66,7 +90,12 @@ function folder(req, res, rel, dir) {
     return res.end(files.map((f) => url(f.rel)).join('\n') + (files.length ? '\n' : ''));
   }
   const total = files.reduce((n, f) => n + f.size, 0);
+  if (/[?&]ps1\b/.test(req.url)) {
+    res.writeHead(200, { ...base, 'content-type': 'text/plain; charset=utf-8' });
+    return res.end(windowsScript(name, files, total));
+  }
   const listUrl = `${url(rel)}?list`;
+  const psUrl = `${url(rel)}?ps1`;
   const rows = files.map((f) => {
     const i = f.sub.lastIndexOf('/');
     const where = i < 0 ? '' : `<span class="dir">${esc(f.sub.slice(0, i + 1))}</span>`;
@@ -95,7 +124,10 @@ li a{text-decoration:none;word-break:break-all}li a:hover{text-decoration:underl
 <h1>${esc(name)}</h1>
 <p class="meta">${files.length} file${files.length === 1 ? '' : 's'} · ${human(total)}</p>
 ${files.length > 1 ? `<section class="all"><h2>Download everything</h2>
-<p>Every file resumes if the download breaks. In a terminal (keeps the folder structure, rerun to resume):</p>
+<p>Every file resumes if the download breaks. On Windows, open PowerShell in the folder to download into and paste
+this (keeps the folder structure, run it again to resume):</p>
+<code>irm "${esc(psUrl)}" | iex</code>
+<p>On Linux or macOS:</p>
 <code>wget -c -x -nH --cut-dirs=1 -i "${esc(listUrl)}"</code>
 <p>Or paste all links into a download manager (JDownloader, Free Download Manager):
 <button type="button" id="copy">Copy all links</button> <a href="${esc(listUrl)}">links.txt</a></p>
