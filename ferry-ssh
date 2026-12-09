@@ -1,14 +1,40 @@
 #!/usr/bin/env bash
-# ferry-ssh: run ferry on a remote server over SSH. Set FERRY_SSH (ssh alias), FERRY_REMOTE_DIR (server folder) and FERRY_DROP (upload folder).
+# ferry-ssh: run ferry on a remote server over SSH.
+#   FERRY_SSH         ssh alias of the server
+#   FERRY_REMOTE_DIR  folder with server.js there. /abs/path or ~/path = Linux/macOS server, anything else
+#                     (C:\ferry, the default) = Windows server with OpenSSH (cmd.exe)
+#   FERRY_DROP        the shared folder (FERRY_DIR on the server), e.g. /srv/drop or E:/Drop
 set -euo pipefail
 host=${FERRY_SSH:?set FERRY_SSH to the server ssh alias}
 remote=${FERRY_REMOTE_DIR:-C:\\ferry}
-drop=${FERRY_DROP:?set FERRY_DROP to the upload folder, e.g. E:/Drop}
-run() { ssh -o BatchMode=yes "$host" "cd /d $remote && node server.js $*" 2>/dev/null; }
+drop=${FERRY_DROP:?set FERRY_DROP to the shared folder, e.g. /srv/drop or E:/Drop}
+drop=${drop%/}
+posix=0; [[ $remote == /* || $remote == "~/"* ]] && posix=1
+
+# Quote one word for the remote POSIX shell; a leading ~/ still expands there.
+rq() { if [[ $1 == "~/"* ]]; then printf '"$HOME"/%q' "${1#\~/}"; else printf '%q' "$1"; fi; }
+
+run() { # run WORD...: node server.js WORD... on the server
+  if ((posix)); then
+    local args=''; for a in "$@"; do args+=" $(rq "$a")"; done
+    ssh -o BatchMode=yes "$host" "cd $(rq "$remote") && node server.js$args" 2>/dev/null
+  else
+    local cmd=$1; shift
+    ssh -o BatchMode=yes "$host" "cd /d $remote && node server.js $cmd${*:+ \"$*\"}" 2>/dev/null
+  fi
+}
+
 case "${1:-}" in
-  put)  shift; for f in "$@"; do f=${f%/}; scp -r "$f" "$host:$drop/" && run link "\"$(basename "$f")\""; done ;;
-  link) shift; run link "\"$*\"" ;;
+  put)  shift; for f in "$@"; do f=${f%/}; scp -r "$f" "$host:$drop/" && run link "$(basename "$f")"; done ;;
+  link) shift; run link "$*" ;;
   ls|list|"") run list ;;
-  rm)   shift; case "$*" in ""|*..*) echo "usage: ferry rm NAME"; exit 2 ;; esac; t="${drop//\//\\}\\${*//\//\\}"; ssh -o BatchMode=yes "$host" "if exist \"$t\\\" (rmdir /s /q \"$t\") else (del \"$t\")" 2>/dev/null && echo "deleted $*" ;;
+  rm)   shift; name=${*#/}
+        case "$name" in ""|*..*) echo "usage: ferry rm NAME"; exit 2 ;; esac
+        if ((posix)); then
+          ssh -o BatchMode=yes "$host" "rm -r -- $(rq "$drop/$name")" && echo "deleted $name"
+        else
+          t="${drop//\//\\}\\${name//\//\\}"
+          ssh -o BatchMode=yes "$host" "if exist \"$t\\\" (rmdir /s /q \"$t\") else (del \"$t\")" 2>/dev/null && echo "deleted $name"
+        fi ;;
   *)    echo "usage: ferry [ls | put FILE_OR_FOLDER... | link NAME | rm NAME]"; exit 2 ;;
 esac

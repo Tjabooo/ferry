@@ -212,7 +212,14 @@ if (cmd === 'link') {
   for (const rel of walk(DIR)) console.log(`${human(fs.statSync(path.join(DIR, rel)).size).padStart(9)}  ${url(rel)}`);
 } else if (!cmd) {
   fs.mkdirSync(DIR, { recursive: true });
-  const server = http.createServer(handle);
+  // A file that vanishes or a folder that cannot be read while a folder page is built throws: answer 500, keep serving
+  // (a crash would cut every running download).
+  const server = http.createServer((req, res) => {
+    try { handle(req, res); } catch (e) {
+      console.error(`${new Date().toISOString()} error ${e.message}`);
+      if (res.headersSent) res.destroy(); else fail(res, 500, 'server error');
+    }
+  });
   server.requestTimeout = 0; // 200 GB downloads take hours
   server.listen(PORT, HOST, () => console.log(`ferry serving ${DIR} on http://${HOST}:${PORT} as ${BASE}`));
 } else {

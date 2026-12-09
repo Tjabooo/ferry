@@ -35,11 +35,12 @@ Copy files into `FERRY_DIR` however you like (SCP, SMB, rsync).
 
 `ferry-ssh` wraps it for a remote server:
 ```sh
-export FERRY_SSH=myserver FERRY_DROP=E:/Drop
+export FERRY_SSH=myserver FERRY_REMOTE_DIR=~/apps/ferry FERRY_DROP=/srv/drop
 ferry-ssh put ./big.iso   # upload + print the link (folders work too)
 ferry-ssh ls | link NAME | rm NAME
 ```
-(`ferry-ssh` currently assumes a Windows server with OpenSSH; on Linux just run `server.js` over ssh.)
+`FERRY_REMOTE_DIR` is the folder with `server.js` on the server and `FERRY_DROP` its `FERRY_DIR`. An absolute or `~/` path
+means a Linux/macOS server; anything else (the default `C:\ferry`, with `FERRY_DROP=E:/Drop`) a Windows server with OpenSSH.
 
 ## Configuration
 | Variable | Default | |
