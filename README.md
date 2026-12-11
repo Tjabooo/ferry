@@ -14,6 +14,8 @@ They download it with a browser, `curl -C -`, `wget -c`, aria2 or any download m
 - No size limit, no request timeout, streams from disk
 - Folder links: one link opens a page listing every file below it, each with its own resumable link, plus a
   `?list` URL with all links as plain text for `wget -i` or a download manager
+- Windows one-liner: `irm "FOLDER_LINK?ps1" | iex` downloads the folder with the built-in `curl.exe`, 6 files at
+  a time, resuming where it stopped
 - Revoke a link by deleting the file, or every link at once by rotating the secret
 
 ## Install

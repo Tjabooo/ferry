@@ -55,27 +55,55 @@ function human(n) {
 
 const esc = (t) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-// FOLDER_LINK?ps1: a PowerShell script that downloads the folder with Windows' own curl.exe into .\NAME,
-// keeping subfolders; files already complete are skipped and partial ones resume, so rerunning it resumes.
+// FOLDER_LINK?ps1: a PowerShell script (made for `irm LINK?ps1 | iex`) that downloads the folder with
+// Windows' own curl.exe into .\NAME, keeping subfolders, 6 files at a time. It works in rounds: each round
+// fetches every incomplete file and resumes from what's on disk (-C -). No curl --retry: that restarts a
+// broken file from byte 0. Stalled transfers (< 1 KB/s for 2 min) are dropped and resumed next round.
+// Rerunning the line carries on too. No exit/Read-Host: under iex they would close the user's window.
 function windowsScript(name, files, total) {
   const q = (t) => `'${t.replace(/'/g, "''")}'`;
   const rows = files.map((f) => `$files += ,@(${q(f.sub)}, ${f.size}, ${q(url(f.rel))})`).join('\n');
   return `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $root = Join-Path (Get-Location) ${q(name)}
 $files = @()
 ${rows}
+$curl = Join-Path $env:SystemRoot 'System32\\curl.exe'
+if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
+$par = @('--parallel', '--parallel-max', '6')
+try {
+  $v = [version]((& $curl --version | Select-Object -First 1) -replace '^curl (\\d+\\.\\d+).*', '$1')
+  if ($v -lt [version]'7.66') { $par = @() }
+} catch { $par = @() }
 Write-Host "Downloading ${files.length} files (${human(total)}) into $root"
-$i = 0
-foreach ($f in $files) {
-  $i++
-  $out = Join-Path $root ($f[0] -replace '/', '\\')
-  New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
-  if ((Test-Path -LiteralPath $out) -and (Get-Item -LiteralPath $out).Length -eq $f[1]) { continue }
-  Write-Host "[$i/$($files.Count)] $($f[0]) ($([math]::Round($f[1] / 1MB)) MB)"
-  curl.exe -fL -C - --retry 5 -o $out $f[2]
-  if ($LASTEXITCODE) { throw "download failed: $($f[0]) (run the same line again to resume)" }
+Write-Host 'Stopped or closed? Run the same line again: finished files are skipped, the rest carries on.'
+$done = $false
+for ($round = 1; $round -le 100; $round++) {
+  $todo = @()
+  $left = 0
+  foreach ($f in $files) {
+    $out = Join-Path $root ($f[0] -replace '/', '\\')
+    $have = if (Test-Path -LiteralPath $out) { (Get-Item -LiteralPath $out).Length } else { -1 }
+    if ($have -eq $f[1]) { continue }
+    New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+    if ($have -gt $f[1]) { Remove-Item -Force -LiteralPath $out; $have = 0 }
+    if ($f[1] -eq 0) { New-Item -ItemType File -Force $out | Out-Null; continue }
+    $todo += ,@($out, $f[2])
+    $left += $f[1] - [math]::Max($have, 0)
+  }
+  if ($todo.Count -eq 0) { $done = $true; break }
+  Write-Host ''
+  Write-Host "Round $($round): $($todo.Count) file(s), $([math]::Round($left / 1GB, 2)) GB to go"
+  $cfg = Join-Path ([IO.Path]::GetTempPath()) ('ferry-' + [guid]::NewGuid().ToString('N') + '.curl')
+  $lines = foreach ($t in $todo) { 'url = "' + $t[1] + '"'; 'output = "' + ($t[0] -replace '\\\\', '/') + '"' }
+  [IO.File]::WriteAllLines($cfg, [string[]]$lines, (New-Object Text.UTF8Encoding $false))
+  & $curl @par -fL -C - --speed-limit 1024 --speed-time 120 --connect-timeout 30 -K $cfg
+  $code = $LASTEXITCODE
+  Remove-Item -Force -LiteralPath $cfg -ErrorAction SilentlyContinue
+  if ($code -ne 0) { Write-Host "(curl stopped with code $($code), trying again in 15 s)"; Start-Sleep -Seconds 15 }
 }
-Write-Host "Done: $root"
+Write-Host ''
+if ($done) { Write-Host "Done! Everything is in $root" } else { Write-Host 'Not complete yet. Check your internet and run the same line again: it carries on.' }
 `;
 }
 
